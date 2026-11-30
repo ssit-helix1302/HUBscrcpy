@@ -1,0 +1,6 @@
+{
+  "name": "HUBscrcpy",
+  "description": "Windows desktop GUI controller and launcher for Genymobile/scrcpy built with Python CustomTkinter, plus an interactive CLI workbench and project exporter.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}
