@@ -53,7 +53,7 @@ Output: `dist_nuitka\HUBscrcpy.exe`.
 
 Settings (`config.json`) and presets (`presets.json`) are stored in `%LOCALAPPDATA%\HUBscrcpy\`.
 
-**Screeshots :**
+**Screenshots :**
 
 <img width="1919" height="1030" alt="Screenshot 2026-11-30 213926" src="https://github.com/user-attachments/assets/39d2f143-3599-4d2c-b1a1-c4590a90e7b5" />
 <img width="1919" height="1031" alt="Screenshot 2026-11-30 213920" src="https://github.com/user-attachments/assets/59840b19-0f99-4866-89a6-21c61cf1abc7" />
