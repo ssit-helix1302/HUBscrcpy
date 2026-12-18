@@ -4,7 +4,8 @@ import presetsPy from '../../python_app/presets.py?raw';
 import configPy from '../../python_app/config.py?raw';
 import requirementsTxt from '../../python_app/requirements.txt?raw';
 import buildExeBat from '../../python_app/build_exe.bat?raw';
-import readmeMd from '../../python_app/README.md?raw';
+import readmeMd from '../../README.md?raw';
+import changelogTxt from '../../CHANGELOG.txt?raw';
 
 export interface ProjectSourceFile {
   filename: string;
@@ -72,7 +73,13 @@ export const PYTHON_PROJECT_FILES: ProjectSourceFile[] = [
   makeFile(
     'README.md',
     'markdown',
-    'Setup instructions, virtual environment commands, and PyInstaller compilation guide.',
+    'Setup instructions, wireless ADB usage, virtual environment commands, and standalone build guide.',
     readmeMd
+  ),
+  makeFile(
+    'CHANGELOG.txt',
+    'text',
+    'Release notes and recent changes for HUBscrcpy.',
+    changelogTxt
   ),
 ];

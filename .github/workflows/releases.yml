@@ -1,0 +1,179 @@
+name: Releases
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v2026.12.0)"
+        required: true
+        default: "v2026.12.0"
+      scrcpy_version:
+        description: "Bundled Genymobile/scrcpy release tag"
+        required: true
+        default: "v5.1"
+
+permissions:
+  contents: write
+
+env:
+  SCRCPY_VERSION: ${{ github.event.inputs.scrcpy_version || 'v5.1' }}
+  RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}
+
+jobs:
+  build-windows:
+    name: Build Windows (x64)
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: python_app/requirements.txt
+
+      - name: Download and bundle scrcpy (${{ env.SCRCPY_VERSION }})
+        shell: pwsh
+        run: |
+          $url = "https://github.com/Genymobile/scrcpy/releases/download/$env:SCRCPY_VERSION/scrcpy-win64-$env:SCRCPY_VERSION.zip"
+          Invoke-WebRequest -Uri $url -OutFile scrcpy-win64.zip
+          Expand-Archive -Path scrcpy-win64.zip -DestinationPath scrcpy_tmp -Force
+          $inner = Get-ChildItem -Path scrcpy_tmp -Directory | Select-Object -First 1
+          New-Item -ItemType Directory -Path python_app/scrcpy -Force | Out-Null
+          Copy-Item -Path "$($inner.FullName)\*" -Destination python_app/scrcpy -Recurse -Force
+
+      - name: Install Python dependencies and PyInstaller
+        run: python -m pip install --upgrade pip -r python_app/requirements.txt pyinstaller
+
+      - name: Build HUBscrcpy.exe
+        run: python python_app/build_exe.py
+
+      - name: Package Windows release assets
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path release-assets -Force | Out-Null
+          Copy-Item python_app/dist/HUBscrcpy.exe release-assets/HUBscrcpy.exe
+
+          New-Item -ItemType Directory -Path portable_pkg/HUBscrcpy -Force | Out-Null
+          Copy-Item python_app/*.py portable_pkg/HUBscrcpy/
+          Copy-Item python_app/requirements.txt portable_pkg/HUBscrcpy/
+          Copy-Item python_app/assets portable_pkg/HUBscrcpy/assets -Recurse
+          Copy-Item python_app/scrcpy portable_pkg/HUBscrcpy/scrcpy -Recurse
+          Copy-Item README.md portable_pkg/HUBscrcpy/
+          Copy-Item CHANGELOG.txt portable_pkg/HUBscrcpy/
+          Compress-Archive -Path portable_pkg/HUBscrcpy -DestinationPath release-assets/HUBscrcpy-windows-portable.zip -Force
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-assets
+          path: release-assets/*
+
+  build-linux:
+    name: Build Linux (x86_64)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-tk libxcb-cursor0 curl
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: python_app/requirements.txt
+
+      - name: Download and bundle scrcpy (${{ env.SCRCPY_VERSION }})
+        run: |
+          URL="https://github.com/Genymobile/scrcpy/releases/download/${SCRCPY_VERSION}/scrcpy-linux-x86_64-${SCRCPY_VERSION}.tar.gz"
+          curl -fSL "$URL" -o scrcpy-linux.tar.gz
+          mkdir -p python_app/scrcpy
+          tar -xzf scrcpy-linux.tar.gz --strip-components=1 -C python_app/scrcpy
+          chmod +x python_app/scrcpy/scrcpy python_app/scrcpy/adb
+
+      - name: Install Python dependencies and PyInstaller
+        run: python -m pip install --upgrade pip -r python_app/requirements.txt pyinstaller
+
+      - name: Build HUBscrcpy (Linux)
+        run: python python_app/build_exe.py
+
+      - name: Package Linux release assets
+        run: |
+          mkdir -p release-assets linux_bin_pkg/HUBscrcpy linux_portable_pkg/HUBscrcpy
+          chmod +x python_app/dist/HUBscrcpy
+
+          cp python_app/dist/HUBscrcpy linux_bin_pkg/HUBscrcpy/HUBscrcpy
+          cp README.md CHANGELOG.txt linux_bin_pkg/HUBscrcpy/
+          tar -czf release-assets/HUBscrcpy-linux-x86_64.tar.gz -C linux_bin_pkg HUBscrcpy
+
+          cp python_app/*.py python_app/requirements.txt linux_portable_pkg/HUBscrcpy/
+          cp -r python_app/assets python_app/scrcpy linux_portable_pkg/HUBscrcpy/
+          cp README.md CHANGELOG.txt linux_portable_pkg/HUBscrcpy/
+          tar -czf release-assets/HUBscrcpy-linux-portable.tar.gz -C linux_portable_pkg HUBscrcpy
+
+      - name: Upload Linux artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-assets
+          path: release-assets/*
+
+  release:
+    name: Publish GitHub Release
+    needs: [build-windows, build-linux]
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist-release
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        run: |
+          cd dist-release
+          sha256sum * > SHA256SUMS.txt
+
+      - name: Build release notes
+        shell: bash
+        run: |
+          cat > release_notes.md <<EOF
+          Cross-platform desktop GUI controller and multi-instance launcher for [Genymobile/scrcpy](https://github.com/Genymobile/scrcpy), bundled with **scrcpy ${SCRCPY_VERSION}**.
+
+          ### What's New in ${RELEASE_TAG}
+          - **Wireless ADB Pair / Connect:** Unified \`IP Port:\` and optional \`Pair Code:\` controls supporting both \`adb pair\` (with automatic mDNS connect fallback) and \`adb connect\` (local Wi-Fi and Tailscale).
+          - **Dynamic USB ↔ TCP/IP Toggle:** Click **Switch to TCP/IP (5555)** on a USB device to enable TCP/IP mode; once active, the button switches to **Switch to USB** (\`adb usb\`) to revert back.
+          - **Cleaner Device List:** Automatically filters out \`offline\` devices, prunes dead wireless ADB entries, and no longer persists stale IP:Port values across restarts.
+          - **Linux & Windows Releases:** Cross-platform support and automated GitHub Actions CI/Release builds for both Windows (x64) and Linux (x86_64).
+
+          ### Downloads
+          - **Windows Standalone:** \`HUBscrcpy.exe\` (single-file executable with bundled \`scrcpy\`, \`adb\`, and DLLs)
+          - **Windows Portable:** \`HUBscrcpy-windows-portable.zip\`
+          - **Linux Standalone:** \`HUBscrcpy-linux-x86_64.tar.gz\`
+          - **Linux Portable:** \`HUBscrcpy-linux-portable.tar.gz\`
+          EOF
+
+      - name: Publish Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.RELEASE_TAG }}
+          name: HUBscrcpy ${{ env.RELEASE_TAG }}
+          body_path: release_notes.md
+          files: dist-release/*
+          draft: false
+          prerelease: false

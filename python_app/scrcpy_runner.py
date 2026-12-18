@@ -15,7 +15,6 @@ from typing import Any, Callable, Optional
 
 
 def _subprocess_creation_flags() -> int:
-    # Avoid spawning empty console windows on Windows
     if os.name == "nt":
         return subprocess.CREATE_NO_WINDOW
     return 0
@@ -158,10 +157,6 @@ class ScrcpySession:
         return self.process.pid
 
     @property
-    def is_running(self) -> bool:
-        return self.process.poll() is None
-
-    @property
     def elapsed_formatted(self) -> str:
         seconds = max(0, int(time.time() - self.started_at))
         mins, secs = divmod(seconds, 60)
@@ -197,6 +192,75 @@ def parse_adb_devices(output: str) -> list[DeviceInfo]:
             )
         )
     return devices
+
+
+def normalize_adb_address(raw: str, default_port: Optional[int] = None) -> str:
+    text = (raw or "").strip()
+    if not text:
+        return ""
+    lowered = text.lower()
+    for prefix in ("adb.exe connect ", "adb connect ", "adb.exe pair ", "adb pair "):
+        if lowered.startswith(prefix):
+            text = text[len(prefix) :].strip()
+            break
+    tokens = text.split()
+    target = tokens[0] if tokens else ""
+    if not target:
+        return ""
+    if default_port is not None and ":" not in target:
+        target = f"{target}:{default_port}"
+    return target
+
+
+def parse_pair_input(raw_address: str, raw_code: str) -> tuple[str, str]:
+    text = (raw_address or "").strip()
+    lowered = text.lower()
+    for prefix in ("adb.exe pair ", "adb pair "):
+        if lowered.startswith(prefix):
+            text = text[len(prefix) :].strip()
+            break
+    tokens = text.split()
+    address = tokens[0] if tokens else ""
+    code = (raw_code or "").strip()
+    if not code and len(tokens) >= 2:
+        code = tokens[1].strip()
+    return address, code
+
+
+def parse_adb_mdns_services(output: str) -> tuple[Optional[str], Optional[str]]:
+    connect_endpoint: Optional[str] = None
+    pair_endpoint: Optional[str] = None
+    for raw_line in output.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("mdns ") or line.startswith("List of "):
+            continue
+        parts = line.split()
+        if len(parts) < 3:
+            continue
+        service_type = parts[1].lower()
+        endpoint = parts[-1].strip()
+        if ":" not in endpoint:
+            continue
+        if "_adb-tls-connect._tcp" in service_type and not connect_endpoint:
+            connect_endpoint = endpoint
+        elif "_adb-tls-pairing._tcp" in service_type and not pair_endpoint:
+            pair_endpoint = endpoint
+    return connect_endpoint, pair_endpoint
+
+
+def _is_pair_success(rc: int, msg: str) -> bool:
+    lowered = msg.lower()
+    return (
+        rc == 0
+        and "failed" not in lowered
+        and "error" not in lowered
+        and ("successfully paired" in lowered or "paired" in lowered or bool(msg))
+    )
+
+
+def _is_connect_success(rc: int, msg: str) -> bool:
+    lowered = msg.lower()
+    return rc == 0 and "connected to" in lowered and "cannot connect" not in lowered
 
 
 def parse_scrcpy_encoders(output: str) -> EncoderScanResult:
@@ -820,9 +884,42 @@ class ScrcpyRunner:
             if rc != 0:
                 on_complete([], stderr.strip() or f"adb exited with code {rc}")
                 return
-            on_complete(parse_adb_devices(stdout), None)
+            all_devices = parse_adb_devices(stdout)
+            offline_wireless = [
+                d.serial for d in all_devices if d.is_wireless and d.state.lower() == "offline"
+            ]
+            if offline_wireless and self.adb_path:
+                self._prune_offline_wireless(offline_wireless)
+            visible = [d for d in all_devices if d.state.lower() != "offline"]
+            on_complete(visible, None)
 
         self._run_capture_async([self.adb_path, "devices", "-l"], "ADB", handle)
+
+    def _prune_offline_wireless(self, serials: list[str]) -> None:
+        if not self.adb_path:
+            return
+        adb_exe = self.adb_path
+
+        def worker() -> None:
+            env, cwd = self._subprocess_env_and_cwd(adb_exe)
+            for serial in serials:
+                try:
+                    proc = subprocess.Popen(
+                        [adb_exe, "disconnect", serial],
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE,
+                        text=True,
+                        encoding="utf-8",
+                        errors="replace",
+                        cwd=cwd,
+                        env=env,
+                        creationflags=_subprocess_creation_flags(),
+                    )
+                    proc.communicate(timeout=5)
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
+
+        threading.Thread(target=worker, daemon=True).start()
 
     def switch_usb_to_tcpip(
         self,
@@ -889,6 +986,28 @@ class ScrcpyRunner:
 
         threading.Thread(target=worker, daemon=True).start()
 
+    def switch_to_usb(
+        self,
+        serial: Optional[str],
+        on_complete: Callable[[bool, str], None],
+    ) -> None:
+        if not self.adb_path:
+            on_complete(False, "adb.exe not found.")
+            return
+
+        args = [self.adb_path]
+        if serial:
+            args.extend(["-s", serial])
+        args.append("usb")
+
+        def handle(rc: int, stdout: str, stderr: str) -> None:
+            msg = (stdout + "\n" + stderr).strip()
+            lowered = msg.lower()
+            ok = rc == 0 and "error:" not in lowered and "failed" not in lowered
+            on_complete(ok, msg or ("Restarting in USB mode" if ok else "Failed to switch to USB mode."))
+
+        self._run_capture_async(args, "ADB", handle)
+
     def connect_wifi(
         self,
         address: str,
@@ -898,19 +1017,99 @@ class ScrcpyRunner:
             on_complete(False, "adb.exe not found.")
             return
 
-        target = address.strip()
+        target = normalize_adb_address(address, default_port=5555)
         if not target:
-            on_complete(False, "Enter an IP address (e.g. 192.168.1.42:5555).")
+            on_complete(False, "Enter an IP:Port (e.g. 192.168.1.42:5555).")
             return
-        if ":" not in target:
-            target = f"{target}:5555"
 
         def handle(rc: int, stdout: str, stderr: str) -> None:
             msg = (stdout + "\n" + stderr).strip()
-            ok = rc == 0 and "connected to" in msg.lower() and "cannot connect" not in msg.lower()
+            ok = _is_connect_success(rc, msg)
             on_complete(ok, msg or ("Connected" if ok else "Connection failed"))
 
         self._run_capture_async([self.adb_path, "connect", target], "ADB", handle)
+
+    def pair_and_connect_wifi(
+        self,
+        pair_address: str,
+        pair_code: str,
+        connect_address: str,
+        on_complete: Callable[[bool, bool, Optional[str], str], None],
+    ) -> None:
+        if not self.adb_path:
+            on_complete(False, False, None, "adb.exe not found.")
+            return
+
+        pair_target, code = parse_pair_input(pair_address, pair_code)
+        if not pair_target or ":" not in pair_target:
+            on_complete(False, False, None, "Enter the Pair IP:Port (e.g. 192.168.1.42:37451).")
+            return
+        if not code:
+            on_complete(False, False, None, "Enter the Wi-Fi pairing code shown on your device.")
+            return
+
+        connect_target = normalize_adb_address(connect_address, default_port=5555)
+
+        def worker() -> None:
+            env, cwd = self._subprocess_env_and_cwd(self.adb_path)
+
+            def run_adb(args: list[str], timeout: int = 25) -> tuple[int, str]:
+                cmd = [self.adb_path or "adb", *args]
+                self.log("ADB", f"$ {format_command_for_display(cmd)}")
+                proc = subprocess.Popen(
+                    cmd,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    cwd=cwd,
+                    env=env,
+                    creationflags=_subprocess_creation_flags(),
+                )
+                stdout, stderr = proc.communicate(timeout=timeout)
+                rc = proc.returncode or 0
+                for line in stdout.splitlines():
+                    if line.strip():
+                        self.log("ADB", line)
+                for line in stderr.splitlines():
+                    if line.strip():
+                        self.log("ADB", f"STDERR: {line}")
+                return rc, (stdout + "\n" + stderr).strip()
+
+            try:
+                pair_rc, pair_msg = run_adb(["pair", pair_target, code])
+                if not _is_pair_success(pair_rc, pair_msg):
+                    on_complete(False, False, None, pair_msg or "Pairing failed.")
+                    return
+
+                resolved_connect = connect_target
+                if not resolved_connect:
+                    mdns_rc, mdns_out = run_adb(["mdns", "services"], timeout=10)
+                    if mdns_rc == 0:
+                        mdns_connect, _ = parse_adb_mdns_services(mdns_out)
+                        if mdns_connect:
+                            resolved_connect = mdns_connect
+
+                if not resolved_connect:
+                    on_complete(
+                        True,
+                        False,
+                        None,
+                        f"{pair_msg or 'Paired successfully.'}\n\nEnter the Connect IP:Port under Wireless ADB and click Connect Wi-Fi.",
+                    )
+                    return
+
+                time.sleep(0.35)
+                conn_rc, conn_msg = run_adb(["connect", resolved_connect])
+                conn_ok = _is_connect_success(conn_rc, conn_msg)
+                combined_msg = f"{pair_msg}\n{conn_msg}".strip()
+                on_complete(True, conn_ok, resolved_connect, combined_msg)
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                self.log("ADB", f"Pair & Connect error: {exc}")
+                on_complete(False, False, None, str(exc))
+
+        threading.Thread(target=worker, daemon=True).start()
 
     def disconnect_wifi(
         self,

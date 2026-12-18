@@ -10,7 +10,5 @@ vendor/
 python_app/vendor/
 scrcpy/
 python_app/scrcpy/
-dist_nuitka/
-python_app/dist_nuitka/
 
 

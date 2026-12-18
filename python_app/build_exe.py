@@ -3,32 +3,34 @@ from __future__ import annotations
 import os
 import sys
 from pathlib import Path
+from typing import Optional
 
 APP_DIR = Path(__file__).resolve().parent
 
 
-def _verify_local_assets() -> tuple[Path, Path, Path]:
+def _verify_local_assets() -> tuple[Path, Path, Optional[Path]]:
     scrcpy_dir = APP_DIR / "scrcpy"
-    required = ("scrcpy.exe", "adb.exe", "scrcpy-server")
+    is_win = sys.platform == "win32"
+    required = ("scrcpy.exe", "adb.exe", "scrcpy-server") if is_win else ("scrcpy", "adb", "scrcpy-server")
     missing = [name for name in required if not (scrcpy_dir / name).is_file()]
     if missing:
         raise FileNotFoundError(
             f"Missing {', '.join(missing)} in {scrcpy_dir}. "
-            "Extract the complete official scrcpy Windows release into python_app\\scrcpy\\ before building."
+            "Extract the complete official scrcpy release into python_app/scrcpy/ before building."
         )
 
-    if not any(scrcpy_dir.glob("*.dll")):
+    if is_win and not any(scrcpy_dir.glob("*.dll")):
         raise FileNotFoundError(
             f"No .dll files found in {scrcpy_dir}. "
-            "Copy all .dll files from the official scrcpy release into python_app\\scrcpy\\."
+            "Copy all .dll files from the official scrcpy release into python_app/scrcpy/."
         )
 
     assets_dir = APP_DIR / "assets"
     icon_file = assets_dir / "icon.ico"
-    if not icon_file.is_file():
+    if is_win and not icon_file.is_file():
         raise FileNotFoundError(f"Missing icon file: {icon_file}")
 
-    return scrcpy_dir, assets_dir, icon_file
+    return scrcpy_dir, assets_dir, icon_file if icon_file.is_file() else None
 
 
 def build_executable() -> int:
@@ -47,6 +49,7 @@ def build_executable() -> int:
         )
         return 1
 
+    is_win = sys.platform == "win32"
     version_file = APP_DIR / "version_info.txt"
 
     args = [
@@ -56,30 +59,38 @@ def build_executable() -> int:
         "--windowed",
         "--name",
         "HUBscrcpy",
-        f"--icon={icon_file}",
-        f"--version-file={version_file}",
-        "--add-data",
-        f"{assets_dir}{os.pathsep}assets",
-        "--add-data",
-        f"{scrcpy_dir}{os.pathsep}scrcpy",
-        "--collect-all",
-        "customtkinter",
-        "--hidden-import",
-        "darkdetect",
-        "--hidden-import",
-        "packaging",
-        "--distpath",
-        str(APP_DIR / "dist"),
-        "--workpath",
-        str(APP_DIR / "build"),
-        "--specpath",
-        str(APP_DIR),
-        str(APP_DIR / "main.py"),
     ]
+    if is_win and icon_file is not None:
+        args.append(f"--icon={icon_file}")
+    if is_win and version_file.is_file():
+        args.append(f"--version-file={version_file}")
 
-    print("Building standalone single-file HUBscrcpy.exe with PyInstaller...")
+    args.extend(
+        [
+            "--add-data",
+            f"{assets_dir}{os.pathsep}assets",
+            "--add-data",
+            f"{scrcpy_dir}{os.pathsep}scrcpy",
+            "--collect-all",
+            "customtkinter",
+            "--hidden-import",
+            "darkdetect",
+            "--hidden-import",
+            "packaging",
+            "--distpath",
+            str(APP_DIR / "dist"),
+            "--workpath",
+            str(APP_DIR / "build"),
+            "--specpath",
+            str(APP_DIR),
+            str(APP_DIR / "main.py"),
+        ]
+    )
+
+    out_name = "HUBscrcpy.exe" if is_win else "HUBscrcpy"
+    print(f"Building standalone single-file {out_name} with PyInstaller...")
     pyinstaller_main.run(args)
-    print(f"Build complete: {APP_DIR / 'dist' / 'HUBscrcpy.exe'}")
+    print(f"Build complete: {APP_DIR / 'dist' / out_name}")
     return 0
 
 

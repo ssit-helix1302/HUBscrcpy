@@ -1,0 +1,159 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+  workflow_dispatch:
+
+jobs:
+  python:
+    name: Python (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: python_app/requirements.txt
+
+      - name: Install Linux GUI dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-tk xvfb
+
+      - name: Install Python dependencies
+        run: python -m pip install --upgrade pip -r python_app/requirements.txt
+
+      - name: Syntax check Python files
+        run: |
+          python -m py_compile python_app/config.py python_app/presets.py python_app/scrcpy_runner.py python_app/main.py python_app/build_exe.py
+
+      - name: Run unit tests
+        shell: bash
+        run: |
+          python - <<'EOF'
+          import queue
+          import sys
+
+          sys.path.insert(0, "python_app")
+          from config import AppConfig
+          from presets import PresetManager
+          from scrcpy_runner import (
+              DeviceInfo,
+              ScrcpyRunner,
+              build_scrcpy_command,
+              normalize_adb_address,
+              parse_adb_devices,
+              parse_adb_mdns_services,
+              parse_pair_input,
+              validate_settings,
+          )
+
+          cfg = AppConfig()
+          assert cfg.appearance_mode in ("Dark", "Light")
+          assert normalize_adb_address("adb connect 100.64.0.1", 5555) == "100.64.0.1:5555"
+          assert parse_pair_input("adb pair 192.168.1.42:37451 482910", "") == (
+              "192.168.1.42:37451",
+              "482910",
+          )
+          assert parse_adb_mdns_services(
+              "id\t_adb-tls-connect._tcp\t192.168.1.42:41231"
+          ) == ("192.168.1.42:41231", None)
+
+          sample = (
+              "List of devices attached\n"
+              "192.168.1.42:41231 offline model:Phone\n"
+              "RZCW123 device model:Pixel_8\n"
+          )
+          runner = ScrcpyRunner(queue.Queue())
+          runner.adb_path = "adb"
+          pruned = []
+          runner._prune_offline_wireless = lambda serials: pruned.extend(serials)
+          runner._run_capture_async = lambda args, src, cb, timeout=25: cb(0, sample, "")
+          seen = []
+          runner.list_devices(lambda devs, err: seen.append((devs, err)))
+          assert seen[0][1] is None
+          assert [d.serial for d in seen[0][0]] == ["RZCW123"]
+          assert pruned == ["192.168.1.42:41231"]
+
+          cmd_args = []
+          runner._run_capture_async = lambda args, src, cb, timeout=25: (
+              cmd_args.append(args),
+              cb(0, "restarting in USB mode", ""),
+          )
+          usb_res = []
+          runner.switch_to_usb("RZCW123", lambda ok, msg: usb_res.append((ok, msg)))
+          assert cmd_args[-1] == ["adb", "-s", "RZCW123", "usb"]
+          assert usb_res == [(True, "restarting in USB mode")]
+
+          assert DeviceInfo(serial="192.168.1.42:5555", state="device").is_wireless
+          assert not DeviceInfo(serial="RZCW123", state="device").is_wireless
+          print("Unit checks passed")
+          EOF
+
+      - name: GUI smoke test (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          python - <<'EOF'
+          import sys
+          sys.path.insert(0, "python_app")
+          import main
+          app = main.HubScrcpyApp()
+          app.withdraw()
+          app.update_idletasks()
+          assert app.tcpip_btn.cget("text") == "Switch to TCP/IP (5555)"
+          app.destroy()
+          print("GUI smoke passed")
+          EOF
+
+      - name: GUI smoke test (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          xvfb-run -a python - <<'EOF'
+          import sys
+          sys.path.insert(0, "python_app")
+          import main
+          app = main.HubScrcpyApp()
+          app.withdraw()
+          app.update_idletasks()
+          assert app.tcpip_btn.cget("text") == "Switch to TCP/IP (5555)"
+          app.destroy()
+          print("GUI smoke passed")
+          EOF
+
+  web:
+    name: Web Workbench (Node)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Type-check
+        run: npm run lint
+
+      - name: Build web bundle
+        run: npm run build

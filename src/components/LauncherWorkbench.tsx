@@ -152,7 +152,11 @@ export const LauncherWorkbench: React.FC<LauncherWorkbenchProps> = ({
   const [selectedSerial, setSelectedSerial] = useState<string>(INITIAL_DEVICES[0].serial);
   const [refreshingDevices, setRefreshingDevices] = useState(false);
   const [ipPort, setIpPort] = useState('192.168.1.42:5555');
-  const [wirelessBusy, setWirelessBusy] = useState<'tcpip' | 'connect' | 'disconnect' | null>(null);
+  const [pairCode, setPairCode] = useState('');
+  const [tcpipActiveSerials, setTcpipActiveSerials] = useState<string[]>([]);
+  const [wirelessBusy, setWirelessBusy] = useState<
+    'tcpip' | 'usb' | 'connect' | 'disconnect' | 'pair_connect' | null
+  >(null);
 
   const [activeTab, setActiveTab] = useState<ControlTab>('video');
 
@@ -358,7 +362,33 @@ export const LauncherWorkbench: React.FC<LauncherWorkbenchProps> = ({
     }, 260);
   };
 
-  const handleSwitchTcpip = () => {
+  const isSelectedTcpipMode = Boolean(
+    selectedDevice &&
+      (selectedDevice.connection === 'Wi-Fi' || tcpipActiveSerials.includes(selectedDevice.serial))
+  );
+
+  const handleToggleTcpipUsb = () => {
+    if (isSelectedTcpipMode && selectedDevice) {
+      const targetSerial = selectedDevice.serial;
+      setWirelessBusy('usb');
+      appendLog('ADB', `$ adb.exe -s ${targetSerial} usb`, 'cmd');
+      window.setTimeout(() => {
+        setTcpipActiveSerials((prev) => prev.filter((s) => s !== targetSerial));
+        if (selectedDevice.connection === 'Wi-Fi') {
+          setTcpipActiveSerials([]);
+          setDevices((prev) => {
+            const next = prev.filter((d) => d.serial !== targetSerial);
+            if (next.length > 0) setSelectedSerial(next[0].serial);
+            return next;
+          });
+          if (ipPort.trim() === targetSerial) setIpPort('');
+        }
+        appendLog('ADB', 'restarting in USB mode', 'success');
+        setWirelessBusy(null);
+      }, 300);
+      return;
+    }
+
     const usbTarget =
       selectedDevice && selectedDevice.connection === 'USB'
         ? selectedDevice
@@ -373,6 +403,9 @@ export const LauncherWorkbench: React.FC<LauncherWorkbenchProps> = ({
     appendLog('ADB', `$ adb.exe -s ${usbTarget.serial} tcpip 5555`, 'cmd');
     window.setTimeout(() => {
       const detectedEndpoint = `${usbTarget.ipAddress || '192.168.1.42'}:5555`;
+      setTcpipActiveSerials((prev) =>
+        prev.includes(usbTarget.serial) ? prev : [...prev, usbTarget.serial]
+      );
       setIpPort(detectedEndpoint);
       appendLog('ADB', 'restarting in TCP mode port: 5555', 'success');
       appendLog('ADB', `Detected device Wi-Fi endpoint via ip route: ${detectedEndpoint}`, 'info');
@@ -432,6 +465,51 @@ export const LauncherWorkbench: React.FC<LauncherWorkbenchProps> = ({
       }
       setWirelessBusy(null);
     }, 240);
+  };
+
+  const handleConnectOrPairWifi = () => {
+    const rawAddr = ipPort.trim().replace(/^adb(?:\.exe)?\s+(?:connect|pair)\s+/i, '');
+    const tokens = rawAddr.split(/\s+/).filter(Boolean);
+    const addr = tokens[0] || '';
+    const code = pairCode.trim() || tokens[1] || '';
+
+    if (code) {
+      if (!addr || !addr.includes(':')) {
+        appendLog('ADB', 'Enter the Pair IP:Port (e.g. 192.168.1.42:37451).', 'warn');
+        return;
+      }
+      setIpPort(addr);
+      setPairCode(code);
+      setWirelessBusy('pair_connect');
+      appendLog('ADB', `$ adb.exe pair ${addr} ${code}`, 'cmd');
+
+      window.setTimeout(() => {
+        appendLog('ADB', `Successfully paired to ${addr}`, 'success');
+        setPairCode('');
+        const connectTarget = `${addr.split(':')[0]}:41231`;
+        setIpPort(connectTarget);
+        appendLog('ADB', `$ adb.exe connect ${connectTarget}`, 'cmd');
+        setDevices((prev) => {
+          if (prev.some((d) => d.serial === connectTarget)) return prev;
+          return [
+            ...prev,
+            {
+              serial: connectTarget,
+              model: 'Android Wi-Fi Device',
+              connection: 'Wi-Fi',
+              state: 'device',
+              ipAddress: connectTarget.split(':')[0],
+            },
+          ];
+        });
+        setSelectedSerial(connectTarget);
+        appendLog('ADB', `connected to ${connectTarget}`, 'success');
+        setWirelessBusy(null);
+      }, 340);
+      return;
+    }
+
+    handleConnectWifi();
   };
 
   // Unified Video + Audio Encoder Scanner
@@ -780,7 +858,7 @@ export const LauncherWorkbench: React.FC<LauncherWorkbenchProps> = ({
           >
             Connected Device
           </label>
-          <div className="lg:col-span-8">
+          <div className="lg:col-span-6">
             <select
               id="device-select"
               value={selectedSerial}
@@ -802,23 +880,33 @@ export const LauncherWorkbench: React.FC<LauncherWorkbenchProps> = ({
               }}
               className="w-full rounded-md border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0B0F17] px-3 py-2 text-sm text-slate-900 dark:text-slate-100 font-mono focus:outline-none focus:ring-2 focus:ring-blue-600"
             >
-              {devices.length === 0 ? (
+              {devices.filter((dev) => dev.state !== 'offline').length === 0 ? (
                 <option value="">No devices detected via adb devices -l</option>
               ) : (
-                devices.map((dev) => (
-                  <option key={dev.serial} value={dev.serial}>
-                    {dev.model} — {dev.serial} ({dev.connection})
-                  </option>
-                ))
+                devices
+                  .filter((dev) => dev.state !== 'offline')
+                  .map((dev) => (
+                    <option key={dev.serial} value={dev.serial}>
+                      {dev.model} — {dev.serial} ({dev.connection})
+                    </option>
+                  ))
               )}
             </select>
           </div>
-          <div className="lg:col-span-2 flex justify-end">
+          <div className="lg:col-span-4 flex flex-wrap items-center gap-2 lg:justify-end">
+            <button
+              type="button"
+              onClick={handleToggleTcpipUsb}
+              disabled={wirelessBusy !== null}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#161E2E] text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
+            >
+              {isSelectedTcpipMode ? 'Switch to USB' : 'Switch to TCP/IP (5555)'}
+            </button>
             <button
               type="button"
               onClick={handleRefreshDevices}
               disabled={refreshingDevices}
-              className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#161E2E] text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
+              className="inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#161E2E] text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${refreshingDevices ? 'animate-spin' : ''}`} />
               Refresh Devices
@@ -833,33 +921,43 @@ export const LauncherWorkbench: React.FC<LauncherWorkbenchProps> = ({
           >
             Wireless ADB
           </label>
-          <div className="lg:col-span-4">
-            <input
-              id="wifi-ip-input"
-              type="text"
-              value={ipPort}
-              onChange={(e) => setIpPort(e.target.value)}
-              placeholder="192.168.1.42:5555"
-              className="w-full rounded-md border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0B0F17] px-3 py-2 font-mono text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600"
-            />
+          <div className="lg:col-span-6 grid grid-cols-12 gap-2 items-center">
+            <div className="col-span-7 flex items-center gap-1.5">
+              <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                IP Port:
+              </span>
+              <input
+                id="wifi-ip-input"
+                type="text"
+                value={ipPort}
+                onChange={(e) => setIpPort(e.target.value)}
+                placeholder="192.168.1.42:5555"
+                className="w-full rounded-md border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0B0F17] px-3 py-2 font-mono text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600"
+              />
+            </div>
+            <div className="col-span-5 flex items-center gap-1.5">
+              <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                Pair Code:
+              </span>
+              <input
+                id="wifi-pair-code-input"
+                type="text"
+                value={pairCode}
+                onChange={(e) => setPairCode(e.target.value)}
+                placeholder="Optional (e.g. 482910)"
+                className="w-full rounded-md border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0B0F17] px-2.5 py-2 font-mono text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600"
+              />
+            </div>
           </div>
-          <div className="lg:col-span-6 flex flex-wrap items-center gap-2 lg:justify-end">
+          <div className="lg:col-span-4 flex flex-wrap items-center gap-2 lg:justify-end">
             <button
               type="button"
-              onClick={handleSwitchTcpip}
+              onClick={handleConnectOrPairWifi}
               disabled={wirelessBusy !== null}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#161E2E] text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
-            >
-              Switch USB to TCP/IP (5555)
-            </button>
-            <button
-              type="button"
-              onClick={handleConnectWifi}
-              disabled={wirelessBusy !== null}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-950 hover:bg-slate-800 dark:hover:bg-white disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
             >
               <Wifi className="w-3.5 h-3.5" />
-              Connect Wi-Fi
+              Pair / Connect
             </button>
             <button
               type="button"

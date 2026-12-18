@@ -30,6 +30,8 @@ from scrcpy_runner import (
     build_scrcpy_command,
     format_command_for_display,
     generate_recording_path,
+    normalize_adb_address,
+    parse_pair_input,
     validate_settings,
 )
 
@@ -127,6 +129,7 @@ class HubScrcpyApp(ctk.CTk):
 
         self.devices: list[DeviceInfo] = []
         self.device_label_map: dict[str, DeviceInfo] = {}
+        self._tcpip_active_serials: set[str] = set()
         self.scanned_encoders = EncoderScanResult()
         self.scanned_displays: list[DisplayEntry] = []
         self.scanned_cameras: list[CameraEntry] = []
@@ -159,6 +162,8 @@ class HubScrcpyApp(ctk.CTk):
         self.protocol("WM_DELETE_WINDOW", self._on_close)
 
     def _apply_window_icon(self) -> None:
+        if sys.platform != "win32":
+            return
         icon_file = get_resource_path("assets/icon.ico")
         if not icon_file.is_file():
             return
@@ -169,7 +174,8 @@ class HubScrcpyApp(ctk.CTk):
 
     def _init_variables(self) -> None:
         self.device_var = tk.StringVar(value="No devices detected")
-        self.ip_port_var = tk.StringVar(value=self.config_data.last_ip_port)
+        self.ip_port_var = tk.StringVar(value="")
+        self.pair_code_var = tk.StringVar(value="")
         self.preset_var = tk.StringVar(value="Balanced (8M, 60fps)")
 
         self.disable_video_var = tk.BooleanVar(value=DEFAULT_SETTINGS["disable_video"])
@@ -451,7 +457,16 @@ class HubScrcpyApp(ctk.CTk):
             height=32,
             command=lambda _: self._on_device_selected(),
         )
-        self.device_menu.grid(row=0, column=1, columnspan=3, padx=6, pady=(10, 5), sticky="ew")
+        self.device_menu.grid(row=0, column=1, padx=6, pady=(10, 5), sticky="ew")
+
+        self.tcpip_btn = self._secondary_btn(
+            bar,
+            "Switch to TCP/IP (5555)",
+            self._toggle_tcpip_usb,
+            width=165,
+            height=32,
+        )
+        self.tcpip_btn.grid(row=0, column=2, padx=6, pady=(10, 5))
 
         self.refresh_devices_btn = ctk.CTkButton(
             bar,
@@ -460,7 +475,7 @@ class HubScrcpyApp(ctk.CTk):
             height=32,
             command=self._refresh_devices,
         )
-        self.refresh_devices_btn.grid(row=0, column=4, padx=(6, 14), pady=(10, 5), sticky="e")
+        self.refresh_devices_btn.grid(row=0, column=3, padx=(6, 14), pady=(10, 5), sticky="e")
 
         self._label(
             bar,
@@ -468,41 +483,63 @@ class HubScrcpyApp(ctk.CTk):
             font=ctk.CTkFont(size=13, weight="bold"),
         ).grid(row=1, column=0, padx=(14, 8), pady=(5, 10), sticky="w")
 
+        wireless_inputs = ctk.CTkFrame(bar, fg_color="transparent")
+        wireless_inputs.grid(row=1, column=1, padx=6, pady=(5, 10), sticky="ew")
+        wireless_inputs.grid_columnconfigure(1, weight=3)
+        wireless_inputs.grid_columnconfigure(3, weight=1)
+
+        self._label(
+            wireless_inputs,
+            "IP Port:",
+            font=ctk.CTkFont(size=12),
+            text_color=TEXT_MUTED,
+        ).grid(row=0, column=0, padx=(0, 6), sticky="w")
+
         self.ip_entry = self._entry(
-            bar,
+            wireless_inputs,
             textvariable=self.ip_port_var,
             placeholder_text="192.168.1.42:5555",
             height=32,
             font=ctk.CTkFont(family="Consolas", size=12),
         )
-        self.ip_entry.grid(row=1, column=1, padx=6, pady=(5, 10), sticky="ew")
+        self.ip_entry.grid(row=0, column=1, padx=(0, 12), sticky="ew")
+        self.ip_entry.bind("<Return>", lambda _event: self._connect_or_pair_wifi())
 
-        self.tcpip_btn = self._secondary_btn(
-            bar,
-            "Switch USB to TCP/IP (5555)",
-            self._switch_usb_to_tcpip,
-            width=195,
+        self._label(
+            wireless_inputs,
+            "Pair Code:",
+            font=ctk.CTkFont(size=12),
+            text_color=TEXT_MUTED,
+        ).grid(row=0, column=2, padx=(0, 6), sticky="w")
+
+        self.pair_code_entry = self._entry(
+            wireless_inputs,
+            textvariable=self.pair_code_var,
+            placeholder_text="Optional (e.g. 482910)",
+            width=145,
             height=32,
+            font=ctk.CTkFont(family="Consolas", size=12),
         )
-        self.tcpip_btn.grid(row=1, column=2, padx=6, pady=(5, 10))
+        self.pair_code_entry.grid(row=0, column=3, sticky="ew")
+        self.pair_code_entry.bind("<Return>", lambda _event: self._connect_or_pair_wifi())
 
         self.connect_wifi_btn = ctk.CTkButton(
             bar,
-            text="Connect Wi-Fi",
-            width=125,
+            text="Pair / Connect",
+            width=165,
             height=32,
-            command=self._connect_wifi,
+            command=self._connect_or_pair_wifi,
         )
-        self.connect_wifi_btn.grid(row=1, column=3, padx=6, pady=(5, 10))
+        self.connect_wifi_btn.grid(row=1, column=2, padx=6, pady=(5, 10))
 
         self.disconnect_wifi_btn = self._secondary_btn(
             bar,
             "Disconnect",
             self._disconnect_wifi,
-            width=105,
+            width=130,
             height=32,
         )
-        self.disconnect_wifi_btn.grid(row=1, column=4, padx=(6, 14), pady=(5, 10), sticky="e")
+        self.disconnect_wifi_btn.grid(row=1, column=3, padx=(6, 14), pady=(5, 10), sticky="e")
 
     def _build_center_workspace(self) -> None:
         workspace = ctk.CTkFrame(self, fg_color=WINDOW_BG)
@@ -1556,6 +1593,7 @@ class HubScrcpyApp(ctk.CTk):
                 else:
                     self.device_menu.configure(values=["No devices detected"])
                     self.device_var.set("No devices detected")
+                self._sync_tcpip_button()
                 self._update_cli_preview()
 
             self.after(0, ui_update)
@@ -1575,56 +1613,139 @@ class HubScrcpyApp(ctk.CTk):
         self.display_id_var.set("Auto (Main)")
         self.camera_id_menu.configure(values=["Auto"])
         self.camera_id_var.set("Auto")
+        self._sync_tcpip_button()
         self._refresh_record_preview()
 
-    def _switch_usb_to_tcpip(self) -> None:
+    def _is_selected_in_tcpip_mode(self) -> bool:
         dev = self._selected_device()
+        if not dev:
+            return False
+        return dev.is_wireless or (dev.serial in self._tcpip_active_serials)
+
+    def _sync_tcpip_button(self) -> None:
+        label = "Switch to USB" if self._is_selected_in_tcpip_mode() else "Switch to TCP/IP (5555)"
+        self.tcpip_btn.configure(state="normal", text=label)
+
+    def _toggle_tcpip_usb(self) -> None:
+        dev = self._selected_device()
+        if self._is_selected_in_tcpip_mode():
+            serial = dev.serial if dev else None
+            self.tcpip_btn.configure(state="disabled", text="Switching...")
+
+            def done_usb(ok: bool, msg: str) -> None:
+                def ui_update() -> None:
+                    if ok:
+                        if serial:
+                            self._tcpip_active_serials.discard(serial)
+                        if dev and dev.is_wireless:
+                            self._tcpip_active_serials.clear()
+                            if normalize_adb_address(self.ip_port_var.get()) == dev.serial:
+                                self.ip_port_var.set("")
+                        self._sync_tcpip_button()
+                        self._refresh_devices()
+                        self.after(800, self._refresh_devices)
+                    else:
+                        self._sync_tcpip_button()
+                        messagebox.showwarning("USB Switch Failed", msg)
+
+                self.after(0, ui_update)
+
+            self.runner.switch_to_usb(serial, done_usb)
+            return
+
         serial = dev.serial if dev and not dev.is_wireless else None
         self.tcpip_btn.configure(state="disabled", text="Switching...")
 
-        def done(ok: bool, msg: str, detected_ip: Optional[str]) -> None:
+        def done_tcpip(ok: bool, msg: str, detected_ip: Optional[str]) -> None:
             def ui_update() -> None:
-                self.tcpip_btn.configure(state="normal", text="Switch USB to TCP/IP (5555)")
-                if ok and detected_ip:
-                    self.ip_port_var.set(detected_ip)
-                    self.config_data.last_ip_port = detected_ip
-                    save_config(self.config_data)
-                if not ok:
-                    messagebox.showwarning("TCP/IP Switch Failed", msg)
-                else:
+                if ok:
+                    if serial:
+                        self._tcpip_active_serials.add(serial)
+                    if detected_ip:
+                        self.ip_port_var.set(detected_ip)
+                    self._sync_tcpip_button()
                     self._refresh_devices()
+                else:
+                    self._sync_tcpip_button()
+                    messagebox.showwarning("TCP/IP Switch Failed", msg)
 
             self.after(0, ui_update)
 
-        self.runner.switch_usb_to_tcpip(serial, 5555, done)
+        self.runner.switch_usb_to_tcpip(serial, 5555, done_tcpip)
 
-    def _connect_wifi(self) -> None:
-        address = self.ip_port_var.get().strip()
-        if not address:
-            messagebox.showwarning("Wireless ADB", "Enter the device IP:Port (e.g. 192.168.1.42:5555).")
+    def _connect_or_pair_wifi(self) -> None:
+        raw_addr = self.ip_port_var.get()
+        raw_code = self.pair_code_var.get()
+        parsed_addr, parsed_code = parse_pair_input(raw_addr, raw_code)
+
+        if parsed_code:
+            if not parsed_addr or ":" not in parsed_addr:
+                messagebox.showwarning(
+                    "Wireless ADB Pair",
+                    "Enter the Pair IP:Port shown on your device (e.g. 192.168.1.42:37451).",
+                )
+                return
+            self.ip_port_var.set(parsed_addr)
+            self.pair_code_var.set(parsed_code)
+            self.connect_wifi_btn.configure(state="disabled", text="Pairing...")
+
+            def done_pair(
+                pair_ok: bool,
+                connect_ok: bool,
+                resolved_connect: Optional[str],
+                msg: str,
+            ) -> None:
+                def ui_update() -> None:
+                    self.connect_wifi_btn.configure(state="normal", text="Pair / Connect")
+                    if resolved_connect:
+                        self.ip_port_var.set(resolved_connect)
+                    if pair_ok:
+                        self.pair_code_var.set("")
+                    if not pair_ok:
+                        messagebox.showwarning("Wireless Pairing Failed", msg)
+                    elif not connect_ok:
+                        messagebox.showinfo(
+                            "Paired Successfully",
+                            msg
+                            if resolved_connect is None
+                            else f"Paired, but auto-connect failed:\n{msg}",
+                        )
+                    self._refresh_devices()
+
+                self.after(0, ui_update)
+
+            self.runner.pair_and_connect_wifi(parsed_addr, parsed_code, "", done_pair)
             return
-        self.config_data.last_ip_port = address
-        save_config(self.config_data)
+
+        address = normalize_adb_address(raw_addr, default_port=5555)
+        if not address:
+            messagebox.showwarning(
+                "Wireless ADB",
+                "Enter the device IP:Port (e.g. 192.168.1.42:5555).",
+            )
+            return
+        self.ip_port_var.set(address)
         self.connect_wifi_btn.configure(state="disabled", text="Connecting...")
 
-        def done(ok: bool, msg: str) -> None:
+        def done_connect(ok: bool, msg: str) -> None:
             def ui_update() -> None:
-                self.connect_wifi_btn.configure(state="normal", text="Connect Wi-Fi")
+                self.connect_wifi_btn.configure(state="normal", text="Pair / Connect")
                 if not ok:
                     messagebox.showwarning("Wi-Fi Connection Failed", msg)
                 self._refresh_devices()
 
             self.after(0, ui_update)
 
-        self.runner.connect_wifi(address, done)
+        self.runner.connect_wifi(address, done_connect)
 
     def _disconnect_wifi(self) -> None:
-        address = self.ip_port_var.get().strip()
+        address = normalize_adb_address(self.ip_port_var.get())
         self.disconnect_wifi_btn.configure(state="disabled")
 
         def done(_ok: bool, _msg: str) -> None:
             def ui_update() -> None:
                 self.disconnect_wifi_btn.configure(state="normal")
+                self.ip_port_var.set("")
                 self._refresh_devices()
 
             self.after(0, ui_update)

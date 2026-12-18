@@ -10,13 +10,8 @@ from typing import Optional
 
 
 def _exe_dir() -> Path:
-    nuitka_parent = os.environ.get("NUITKA_ONEFILE_PARENT")
-    if nuitka_parent:
-        return Path(nuitka_parent).resolve()
     if getattr(sys, "frozen", False):
         return Path(sys.executable).resolve().parent
-    if "__compiled__" in globals():
-        return Path(sys.argv[0]).resolve().parent
     return Path(__file__).resolve().parent
 
 
@@ -47,8 +42,11 @@ def get_resource_path(relative_path: str) -> Path:
 
 
 def config_dir() -> Path:
-    base = os.environ.get("LOCALAPPDATA") or str(Path.home())
-    target = Path(base) / "HUBscrcpy"
+    if os.name == "nt":
+        base = Path(os.environ.get("LOCALAPPDATA") or str(Path.home()))
+    else:
+        base = Path(os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config"))
+    target = base / "HUBscrcpy"
     target.mkdir(parents=True, exist_ok=True)
     return target
 
@@ -66,7 +64,6 @@ class AppConfig:
     scrcpy_folder: str = ""
     record_dir: str = field(default_factory=default_recordings_dir)
     appearance_mode: str = "Dark"
-    last_ip_port: str = ""
     last_preset: str = "Balanced (8M, 60fps)"
     console_open: bool = False
 
@@ -83,6 +80,11 @@ def _find_in_folder(folder: Path, base_name: str) -> Optional[str]:
     for name in _exe_names(base_name):
         candidate = folder / name
         if candidate.is_file():
+            if os.name != "nt" and not os.access(candidate, os.X_OK):
+                try:
+                    os.chmod(candidate, candidate.stat().st_mode | 0o755)
+                except OSError:
+                    pass
             return str(candidate.resolve())
     return None
 
@@ -154,14 +156,12 @@ def load_config() -> AppConfig:
                     scrcpy_folder=str(raw.get("scrcpy_folder", "")),
                     record_dir=str(raw.get("record_dir", "")).strip() or default_recordings_dir(),
                     appearance_mode=str(raw.get("appearance_mode", "Dark")),
-                    last_ip_port=str(raw.get("last_ip_port", "")),
                     last_preset=str(raw.get("last_preset", "Balanced (8M, 60fps)")),
                     console_open=bool(raw.get("console_open", False)),
                 )
         except (OSError, json.JSONDecodeError):
             pass
 
-    # Clear stale or ephemeral bundled temp paths so standalone --onefile launches always resolve cleanly
     saved_folder = cfg.scrcpy_folder.strip()
     if saved_folder:
         saved_path = Path(saved_folder)
