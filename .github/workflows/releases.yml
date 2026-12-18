@@ -66,7 +66,6 @@ jobs:
           Copy-Item python_app/assets portable_pkg/HUBscrcpy/assets -Recurse
           Copy-Item python_app/scrcpy portable_pkg/HUBscrcpy/scrcpy -Recurse
           Copy-Item README.md portable_pkg/HUBscrcpy/
-          Copy-Item CHANGELOG.txt portable_pkg/HUBscrcpy/
           Compress-Archive -Path portable_pkg/HUBscrcpy -DestinationPath release-assets/HUBscrcpy-windows-portable.zip -Force
 
       - name: Upload Windows artifacts
@@ -115,12 +114,12 @@ jobs:
           chmod +x python_app/dist/HUBscrcpy
 
           cp python_app/dist/HUBscrcpy linux_bin_pkg/HUBscrcpy/HUBscrcpy
-          cp README.md CHANGELOG.txt linux_bin_pkg/HUBscrcpy/
+          cp README.md linux_bin_pkg/HUBscrcpy/
           tar -czf release-assets/HUBscrcpy-linux-x86_64.tar.gz -C linux_bin_pkg HUBscrcpy
 
           cp python_app/*.py python_app/requirements.txt linux_portable_pkg/HUBscrcpy/
           cp -r python_app/assets python_app/scrcpy linux_portable_pkg/HUBscrcpy/
-          cp README.md CHANGELOG.txt linux_portable_pkg/HUBscrcpy/
+          cp README.md linux_portable_pkg/HUBscrcpy/
           tar -czf release-assets/HUBscrcpy-linux-portable.tar.gz -C linux_portable_pkg HUBscrcpy
 
       - name: Upload Linux artifacts
@@ -152,20 +151,28 @@ jobs:
       - name: Build release notes
         shell: bash
         run: |
-          cat > release_notes.md <<EOF
-          Cross-platform desktop GUI controller and multi-instance launcher for [Genymobile/scrcpy](https://github.com/Genymobile/scrcpy), bundled with **scrcpy ${SCRCPY_VERSION}**.
+          python - <<'EOF'
+          import os
+          from pathlib import Path
 
-          ### What's New in ${RELEASE_TAG}
-          - **Wireless ADB Pair / Connect:** Unified \`IP Port:\` and optional \`Pair Code:\` controls supporting both \`adb pair\` (with automatic mDNS connect fallback) and \`adb connect\` (local Wi-Fi and Tailscale).
-          - **Dynamic USB ↔ TCP/IP Toggle:** Click **Switch to TCP/IP (5555)** on a USB device to enable TCP/IP mode; once active, the button switches to **Switch to USB** (\`adb usb\`) to revert back.
-          - **Cleaner Device List:** Automatically filters out \`offline\` devices, prunes dead wireless ADB entries, and no longer persists stale IP:Port values across restarts.
+          scrcpy_ver = os.environ["SCRCPY_VERSION"]
+          rel_tag = os.environ["RELEASE_TAG"]
+          notes = f"""Cross-platform desktop GUI controller and multi-instance launcher for [Genymobile/scrcpy](https://github.com/Genymobile/scrcpy), bundled with **scrcpy {scrcpy_ver}**.
+
+          ### What's New in {rel_tag}
+          - **Wireless ADB Pair / Connect:** Unified `IP Port:` and optional `Pair Code:` controls supporting both `adb pair` (with automatic mDNS connect fallback) and `adb connect` (local Wi-Fi and Tailscale).
+          - **Dynamic USB / TCP/IP Toggle:** Click **Switch to TCP/IP (5555)** on a USB device to enable TCP/IP mode; once active, the button switches to **Switch to USB** (`adb usb`) to revert back.
+          - **Cleaner Device List:** Automatically filters out `offline` devices, prunes dead wireless ADB entries, and no longer persists stale IP:Port values across restarts.
           - **Linux & Windows Releases:** Cross-platform support and automated GitHub Actions CI/Release builds for both Windows (x64) and Linux (x86_64).
 
           ### Downloads
-          - **Windows Standalone:** \`HUBscrcpy.exe\` (single-file executable with bundled \`scrcpy\`, \`adb\`, and DLLs)
-          - **Windows Portable:** \`HUBscrcpy-windows-portable.zip\`
-          - **Linux Standalone:** \`HUBscrcpy-linux-x86_64.tar.gz\`
-          - **Linux Portable:** \`HUBscrcpy-linux-portable.tar.gz\`
+          - **Windows Standalone:** `HUBscrcpy.exe` (single-file executable with bundled `scrcpy`, `adb`, and DLLs)
+          - **Windows Portable:** `HUBscrcpy-windows-portable.zip`
+          - **Linux Standalone:** `HUBscrcpy-linux-x86_64.tar.gz`
+          - **Linux Portable:** `HUBscrcpy-linux-portable.tar.gz`
+          """
+          lines = [line[10:] if line.startswith("          ") else line for line in notes.splitlines()]
+          Path("release_notes.md").write_text("\n".join(lines).strip() + "\n", encoding="utf-8")
           EOF
 
       - name: Publish Release

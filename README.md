@@ -76,8 +76,6 @@ Output: `python_app/dist/HUBscrcpy.exe` (Windows) or `python_app/dist/HUBscrcpy`
 
 Settings (`config.json`) and presets (`presets.json`) are stored in `%LOCALAPPDATA%\HUBscrcpy\`.
 
-See [CHANGELOG.txt](CHANGELOG.txt) for recent changes.
-
 **Screenshots :**
 
 <img width="1919" height="1031" alt="Screenshot 2026-11-30 213802" src="https://github.com/user-attachments/assets/9d4cef1f-8774-4144-b558-3a0e2be67ad5" />
